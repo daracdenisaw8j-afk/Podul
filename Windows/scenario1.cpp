@@ -1,3 +1,4 @@
+
 #include <windows.h>
 #include <iostream>
 #include <fstream>
@@ -9,7 +10,9 @@ using namespace std;
 const int W = 6;
 
 HANDLE bridge_mutex;
+HANDLE bridge_changed;
 ofstream log_file;
+
 int bridge_weight = 0;
 int cars_on_bridge = 0;
 int bridge_direction = -1;
@@ -18,7 +21,9 @@ chrono::steady_clock::time_point start_time;
 
 void write_log(int id, int direction, int weight, const char* event) {
     auto now = chrono::steady_clock::now();
-    auto timestamp = chrono::duration_cast<chrono::microseconds>(now - start_time).count();
+    auto timestamp = chrono::duration_cast<chrono::microseconds>(
+        now - start_time
+    ).count();
 
     log_file << timestamp << " "
              << id << " "
@@ -37,11 +42,13 @@ void car(int id, int direction, int weight, int delay) {
 
     write_log(id, direction, weight, "REQ");
 
-    while (cars_on_bridge > 0 &&
-           (bridge_direction != direction ||
-            bridge_weight + weight > W)) {
+    while ((cars_on_bridge > 0 && bridge_direction != direction) ||
+           bridge_weight + weight > W) {
+
         ReleaseMutex(bridge_mutex);
-        this_thread::sleep_for(chrono::milliseconds(10));
+
+        WaitForSingleObject(bridge_changed, INFINITE);
+
         WaitForSingleObject(bridge_mutex, INFINITE);
     }
 
@@ -69,6 +76,8 @@ void car(int id, int direction, int weight, int delay) {
         bridge_direction = -1;
     }
 
+    SetEvent(bridge_changed);
+
     ReleaseMutex(bridge_mutex);
 }
 
@@ -76,9 +85,13 @@ int main() {
     start_time = chrono::steady_clock::now();
 
     bridge_mutex = CreateMutex(NULL, FALSE, NULL);
+    bridge_changed = CreateEvent(NULL, FALSE, FALSE, NULL);
+
     log_file.open("logs\\scenario1_opposite_windows.txt");
 
-    if (bridge_mutex == NULL || !log_file.is_open()) {
+    if (bridge_mutex == NULL ||
+        bridge_changed == NULL ||
+        !log_file.is_open()) {
         cout << "Eroare la initializare.\n";
         return 1;
     }
@@ -95,6 +108,8 @@ int main() {
     cout << "Log salvat in logs\\scenario1_opposite_windows.txt\n";
 
     log_file.close();
+
+    CloseHandle(bridge_changed);
     CloseHandle(bridge_mutex);
 
     return 0;
