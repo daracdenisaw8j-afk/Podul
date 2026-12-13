@@ -1,4 +1,3 @@
-
 #include <iostream>
 #include <fstream>
 #include <pthread.h>
@@ -42,6 +41,7 @@ void write_log(const Car& car, const string& event) {
              << car.weight << " NORM "
              << event << " "
              << bridge_weight << '\n';
+
     log_file.flush();
 }
 
@@ -50,18 +50,21 @@ void* north_car(void* argument) {
 
     pthread_mutex_lock(&mutex_bridge);
 
+    // Solicitarea se inregistreaza inainte de intrarea pe pod.
+    write_log(*car, "REQ");
+
     bridge_direction = car->direction;
     bridge_weight += car->weight;
     cars_on_bridge++;
 
-    write_log(*car, "REQ");
     write_log(*car, "ENTER");
 
     north_entered = true;
     pthread_cond_broadcast(&condition_bridge);
 
-    while (!allow_north_exit)
+    while (!allow_north_exit) {
         pthread_cond_wait(&condition_bridge, &mutex_bridge);
+    }
 
     bridge_weight -= car->weight;
     cars_on_bridge--;
@@ -69,8 +72,8 @@ void* north_car(void* argument) {
     write_log(*car, "EXIT");
 
     bridge_direction = -1;
-
     pthread_cond_broadcast(&condition_bridge);
+
     pthread_mutex_unlock(&mutex_bridge);
 
     return nullptr;
@@ -81,14 +84,16 @@ void* south_car(void* argument) {
 
     pthread_mutex_lock(&mutex_bridge);
 
+    // Masina solicita accesul cat timp prima masina este pe pod.
     write_log(*car, "REQ");
 
     south_requested = true;
     pthread_cond_broadcast(&condition_bridge);
 
     while (cars_on_bridge > 0 ||
-           bridge_weight + car->weight > W)
+           bridge_weight + car->weight > W) {
         pthread_cond_wait(&condition_bridge, &mutex_bridge);
+    }
 
     bridge_direction = car->direction;
     bridge_weight += car->weight;
@@ -102,8 +107,8 @@ void* south_car(void* argument) {
     write_log(*car, "EXIT");
 
     bridge_direction = -1;
-
     pthread_cond_broadcast(&condition_bridge);
+
     pthread_mutex_unlock(&mutex_bridge);
 
     return nullptr;
@@ -127,30 +132,36 @@ int main() {
 
     if (pthread_create(&thread_north, nullptr, north_car, &north) != 0) {
         cerr << "Eroare la crearea threadului N.\n";
+        log_file.close();
         return 1;
     }
 
     pthread_mutex_lock(&mutex_bridge);
 
-    while (!north_entered)
+    while (!north_entered) {
         pthread_cond_wait(&condition_bridge, &mutex_bridge);
+    }
 
     pthread_mutex_unlock(&mutex_bridge);
 
     if (pthread_create(&thread_south, nullptr, south_car, &south) != 0) {
         cerr << "Eroare la crearea threadului S.\n";
+
         pthread_mutex_lock(&mutex_bridge);
         allow_north_exit = true;
         pthread_cond_broadcast(&condition_bridge);
         pthread_mutex_unlock(&mutex_bridge);
+
         pthread_join(thread_north, nullptr);
+        log_file.close();
         return 1;
     }
 
     pthread_mutex_lock(&mutex_bridge);
 
-    while (!south_requested)
+    while (!south_requested) {
         pthread_cond_wait(&condition_bridge, &mutex_bridge);
+    }
 
     allow_north_exit = true;
     pthread_cond_broadcast(&condition_bridge);
@@ -170,3 +181,4 @@ int main() {
 
     return 0;
 }
+
