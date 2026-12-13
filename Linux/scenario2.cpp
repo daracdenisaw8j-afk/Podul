@@ -1,3 +1,4 @@
+
 #include <iostream>
 #include <fstream>
 #include <pthread.h>
@@ -14,11 +15,10 @@ pthread_cond_t condition_bridge = PTHREAD_COND_INITIALIZER;
 
 int bridge_weight = 0;
 int next_light = 0;
-int lights_exited = 0;
 
-bool heavy_requested = false;
 bool allow_lights = false;
 bool allow_heavy = false;
+bool release_blocker = false;
 
 ofstream log_file;
 chrono::steady_clock::time_point start_time;
@@ -45,16 +45,38 @@ void write_log(const Car& car, const string& event) {
     log_file.flush();
 }
 
+void* blocker_car(void* argument) {
+    Car* car = static_cast<Car*>(argument);
+
+    pthread_mutex_lock(&mutex_bridge);
+
+    write_log(*car, "REQ");
+
+    bridge_weight += car->weight;
+    write_log(*car, "ENTER");
+
+    pthread_cond_broadcast(&condition_bridge);
+
+    while (!release_blocker)
+        pthread_cond_wait(&condition_bridge, &mutex_bridge);
+
+    bridge_weight -= car->weight;
+    write_log(*car, "EXIT");
+
+    pthread_cond_broadcast(&condition_bridge);
+    pthread_mutex_unlock(&mutex_bridge);
+
+    return nullptr;
+}
+
 void* heavy_car(void* argument) {
     Car* car = static_cast<Car*>(argument);
 
     pthread_mutex_lock(&mutex_bridge);
 
     write_log(*car, "REQ");
-    heavy_requested = true;
-    pthread_cond_broadcast(&condition_bridge);
 
-    while (!allow_heavy)
+    while (!allow_heavy || bridge_weight + car->weight > W)
         pthread_cond_wait(&condition_bridge, &mutex_bridge);
 
     bridge_weight += car->weight;
@@ -64,7 +86,6 @@ void* heavy_car(void* argument) {
     write_log(*car, "EXIT");
 
     pthread_mutex_unlock(&mutex_bridge);
-
     return nullptr;
 }
 
@@ -74,13 +95,13 @@ void* light_car(void* argument) {
 
     pthread_mutex_lock(&mutex_bridge);
 
-    while (!allow_lights || next_light != index)
-        pthread_cond_wait(&condition_bridge, &mutex_bridge);
-
     write_log(*car, "REQ");
 
-    while (bridge_weight + car->weight > W)
+    while (!allow_lights ||
+           next_light != index ||
+           bridge_weight + car->weight > W) {
         pthread_cond_wait(&condition_bridge, &mutex_bridge);
+    }
 
     bridge_weight += car->weight;
     write_log(*car, "ENTER");
@@ -89,10 +110,12 @@ void* light_car(void* argument) {
     write_log(*car, "EXIT");
 
     next_light++;
-    lights_exited++;
 
-    if (lights_exited == LIGHT_CARS)
+    if (next_light == LIGHT_CARS) {
+        allow_lights = false;
         allow_heavy = true;
+        release_blocker = true;
+    }
 
     pthread_cond_broadcast(&condition_bridge);
     pthread_mutex_unlock(&mutex_bridge);
@@ -110,32 +133,45 @@ int main() {
         return 1;
     }
 
-    Car heavy = {1, 0, 3};
+    Car blocker = {10, 0, 2};
+    Car heavy = {1, 0, 5};
+
     Car lights[LIGHT_CARS];
 
     for (int i = 0; i < LIGHT_CARS; i++)
-        lights[i] = {i + 2, 0, 2};
+        lights[i] = {i + 2, 0, 1};
 
+    pthread_t blocker_thread;
     pthread_t heavy_thread;
     pthread_t light_threads[LIGHT_CARS];
 
-    if (pthread_create(&heavy_thread, nullptr, heavy_car, &heavy) != 0) {
-        cerr << "Eroare la crearea threadului greu.\n";
+    if (pthread_create(&blocker_thread, nullptr,
+                       blocker_car, &blocker) != 0) {
+        cerr << "Eroare la crearea threadului blocant.\n";
         return 1;
     }
 
     pthread_mutex_lock(&mutex_bridge);
 
-    while (!heavy_requested)
+    while (bridge_weight != 2)
         pthread_cond_wait(&condition_bridge, &mutex_bridge);
-
-    allow_lights = true;
-    pthread_cond_broadcast(&condition_bridge);
 
     pthread_mutex_unlock(&mutex_bridge);
 
+    if (pthread_create(&heavy_thread, nullptr,
+                       heavy_car, &heavy) != 0) {
+        cerr << "Eroare la crearea threadului greu.\n";
+        return 1;
+    }
+
+    pthread_mutex_lock(&mutex_bridge);
+    allow_lights = true;
+    pthread_cond_broadcast(&condition_bridge);
+    pthread_mutex_unlock(&mutex_bridge);
+
     for (int i = 0; i < LIGHT_CARS; i++) {
-        if (pthread_create(&light_threads[i], nullptr, light_car, &lights[i]) != 0) {
+        if (pthread_create(&light_threads[i], nullptr,
+                           light_car, &lights[i]) != 0) {
             cerr << "Eroare la crearea unui thread usor.\n";
             return 1;
         }
@@ -144,15 +180,17 @@ int main() {
     for (int i = 0; i < LIGHT_CARS; i++)
         pthread_join(light_threads[i], nullptr);
 
+    pthread_join(blocker_thread, nullptr);
     pthread_join(heavy_thread, nullptr);
+
+    log_file.close();
 
     cout << "Scenariul 2 s-a terminat.\n";
     cout << "Log salvat in ../logs/scenario2_overtaking.txt\n";
-
-    log_file.close();
 
     pthread_mutex_destroy(&mutex_bridge);
     pthread_cond_destroy(&condition_bridge);
 
     return 0;
 }
+
